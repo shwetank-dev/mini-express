@@ -15,6 +15,15 @@ function normalizePath(path) {
   return path.toLowerCase();
 }
 
+function pathToRegex(path) {
+  const paramKeys = [];
+  const regexPath = path.replace(/:(\w+)/g, (_, key) => {
+    paramKeys.push(key);
+    return '([^/]+)';
+  });
+  return { regex: new RegExp(`^${regexPath}$`), keys: paramKeys };
+}
+
 /**
  * Safely executes a handler (middleware or route), catching both
  * synchronous errors and promise rejections.
@@ -57,13 +66,20 @@ function miniExpress() {
     const pathname = normalizePath(url.pathname);
 
     const methodRoutes = routes[method] || [];
-    const route = methodRoutes.find((r) => r.path === pathname);
 
-    if (!route) {
-      return next();
+    for (const route of methodRoutes) {
+      const match = route.regex.exec(pathname);
+
+      if (match) {
+        route.keys.forEach((key, idx) => {
+          req.params[key] = match[idx + 1];
+        });
+
+        return dispatch(route.handler, next, req, res, next);
+      }
     }
 
-    dispatch(route.handler, next, req, res, next);
+    return next();
   }
 
   /**
@@ -72,6 +88,32 @@ function miniExpress() {
    * @param {*} res
    */
   const app = (req, res) => {
+    const url = new URL(req.url, `http:///${req.headers.host}`);
+    // Add query
+    req.query = Object.fromEntries(url.searchParams.entries());
+
+    // Initialize req params
+    req.params = {};
+
+    // Add res helpers
+    res.status = function (code) {
+      this.statusCode = code;
+      return this; // allows chaining
+    };
+
+    res.json = function (data) {
+      this.setHeader('Content-Type', 'application/json');
+      this.end(JSON.stringify(data));
+    };
+
+    res.send = function (body) {
+      if (typeof body === 'object' && body !== null) {
+        return res.json(body);
+      }
+
+      this.setHeader('Content-Type', 'text/html');
+      this.end(String(body));
+    };
     // builds a stack of all middlewares and final router
     const stack = [...regularMiddlewares, router, ...errorHandlers];
     let index = 0;
@@ -133,15 +175,23 @@ function miniExpress() {
   };
 
   app.get = (path, handler) => {
+    const { regex, keys } = pathToRegex(normalizePath(path));
+
     routes.GET.push({
       path: normalizePath(path),
+      regex,
+      keys,
       handler,
     });
   };
 
   app.post = (path, handler) => {
+    const { regex, keys } = pathToRegex(normalizePath(path));
+
     routes.POST.push({
       path: normalizePath(path),
+      regex,
+      keys,
       handler,
     });
   };
